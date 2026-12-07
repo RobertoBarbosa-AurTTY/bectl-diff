@@ -1,0 +1,189 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# bectl-diff: show what changed between two ZFS boot environments
+# (installed packages and files under /etc), without writing to either.
+#
+# Boot environments are read through a temporary snapshot mounted read-only,
+# never through "bectl mount", which mounts read-write and lets pkg(8) write
+# to the old environment's package database.
+
+set -eu
+
+VERSION=0.1.0
+PROG=${0##*/}
+TAG="bectl-diff.$$"          # snapshot name, unique per run
+
+usage() {
+	cat >&2 <<EOF
+usage: $PROG [-ep] [-q] old-be [new-be]
+
+Compare two boot environments. Without new-be, compare old-be with the
+running system.
+
+  -p    packages only
+  -e    /etc only
+  -q    quiet: print nothing, only set the exit status
+  -V    print the version and exit
+
+Exit status: 0 no differences, 1 differences found, 2 error.
+EOF
+	exit 2
+}
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
+
+# ---------- options ----------
+DO_PKG=1 DO_ETC=1 QUIET=0
+while getopts epqVh opt; do
+	case $opt in
+	p) DO_ETC=0 ;;
+	e) DO_PKG=0 ;;
+	q) QUIET=1 ;;
+	V) echo "$PROG $VERSION"; exit 0 ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+[ "$DO_PKG" -eq 1 ] || [ "$DO_ETC" -eq 1 ] || die "-p and -e together compare nothing"
+
+[ "$(id -u)" -eq 0 ] || die "must be run as root (it creates and mounts ZFS snapshots)"
+command -v zfs >/dev/null 2>&1 || die "zfs(8) not found"
+
+# ---------- locate the boot environments ----------
+ROOT_DS=$(mount -p | awk '$2 == "/" && $3 == "zfs" { print $1 }')
+[ -n "$ROOT_DS" ] || die "the root file system is not on ZFS, so there are no boot environments"
+BE_ROOT=${ROOT_DS%/*}        # e.g. zroot/ROOT
+
+be_dataset() {               # name -> dataset, or die
+	case $1 in
+	*/* | *@* | "") die "invalid boot environment name: $1" ;;
+	esac
+	zfs list -H -o name "$BE_ROOT/$1" >/dev/null 2>&1 ||
+		die "boot environment not found: $1 (see 'bectl list')"
+	echo "$BE_ROOT/$1"
+}
+
+OLD_NAME=$1
+OLD_DS=$(be_dataset "$OLD_NAME")
+if [ $# -eq 2 ]; then
+	NEW_NAME=$2
+	NEW_DS=$(be_dataset "$NEW_NAME")
+else
+	NEW_NAME="${ROOT_DS##*/} (running)"
+	NEW_DS=$ROOT_DS
+fi
+[ "$OLD_DS" != "$NEW_DS" ] || die "both sides are the same boot environment"
+
+# ---------- temporary read-only views, removed on exit ----------
+# Cleanup finds what to remove by this run's tag rather than by a list kept
+# as things are created, so an interrupt between "zfs snapshot" and the
+# bookkeeping after it still leaves nothing behind.
+WORK="${TMPDIR:-/tmp}/bectl-diff.$$"
+
+cleanup() {
+	trap '' INT TERM HUP PIPE    # a second signal must not cut the cleanup short
+	mount -p | awk -v w="$WORK/" 'index($2, w) == 1 { print $2 }' |
+	while read -r m; do umount "$m" 2>/dev/null || umount -f "$m" 2>/dev/null || :; done
+	zfs list -H -o name -t snapshot -r "$BE_ROOT" 2>/dev/null | grep "@$TAG\$" |
+	while read -r s; do zfs destroy "$s" 2>/dev/null || :; done
+	[ ! -d "$WORK" ] || [ -n "$KEEP_WORK" ] || rm -rf "$WORK"
+}
+KEEP_WORK=""
+trap cleanup EXIT
+# PIPE too: "bectl-diff ... | head" must not leave snapshots behind
+trap 'exit 2' INT TERM HUP PIPE
+# mkdir fails if the path exists (another run, or a planted link): never reuse it
+mkdir -m 700 "$WORK" 2>/dev/null || { KEEP_WORK=1; die "could not create $WORK"; }
+
+view() {                     # dataset label -> sets VIEW to a directory with its files
+	if [ "$1" = "$ROOT_DS" ]; then
+		VIEW=/               # running system: read it in place
+		return
+	fi
+	_snap="$1@$TAG"
+	VIEW="$WORK/$2"
+	mkdir "$VIEW"
+	zfs snapshot "$_snap" || die "could not create snapshot $_snap"
+	# a snapshot is always mounted read-only
+	mount -t zfs "$_snap" "$VIEW" || die "could not mount $_snap"
+}
+
+view "$OLD_DS" old; OLD_DIR=$VIEW
+view "$NEW_DS" new; NEW_DIR=$VIEW
+
+say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
+FOUND=0
+
+# ---------- packages ----------
+pkg_list() {                 # directory -> "name version" lines, sorted
+	if [ "$1" = / ]; then
+		pkg query '%n %v'
+	else
+		# query a copy of the database: pkg may want to update an older
+		# schema or create journal files, and the snapshot is read-only
+		_db="$WORK/db.${1##*/}"
+		mkdir "$_db"
+		[ -f "$1/var/db/pkg/local.sqlite" ] || return 0
+		cp "$1/var/db/pkg/local.sqlite" "$_db/"
+		pkg -o PKG_DBDIR="$_db" query '%n %v'
+	fi | LC_ALL=C sort
+}
+
+if [ "$DO_PKG" -eq 1 ]; then
+	pkg_list "$OLD_DIR" > "$WORK/pkg.old" || die "could not read the packages of $OLD_NAME"
+	pkg_list "$NEW_DIR" > "$WORK/pkg.new" || die "could not read the packages of $NEW_NAME"
+	# +  added   -  removed   ~  version changed
+	LC_ALL=C awk '
+		NR == FNR { old[$1] = $2; next }
+		{ new[$1] = $2 }
+		END {
+			for (n in new)
+				if (!(n in old)) print "+ " n " " new[n]
+				else if (old[n] != new[n]) print "~ " n " " old[n] " -> " new[n]
+			for (n in old)
+				if (!(n in new)) print "- " n " " old[n]
+		}' "$WORK/pkg.old" "$WORK/pkg.new" | LC_ALL=C sort -k2 > "$WORK/pkg.diff"
+	if [ -s "$WORK/pkg.diff" ]; then
+		FOUND=1
+		say "Packages: $OLD_NAME -> $NEW_NAME"
+		say "  $(grep -c '^+' "$WORK/pkg.diff" || :) added, $(grep -c '^-' "$WORK/pkg.diff" || :) removed, $(grep -c '^~' "$WORK/pkg.diff" || :) changed"
+		[ "$QUIET" -eq 1 ] || sed 's/^/  /' "$WORK/pkg.diff"
+	else
+		say "Packages: no differences"
+	fi
+fi
+
+# ---------- /etc ----------
+if [ "$DO_ETC" -eq 1 ]; then
+	[ "$DO_PKG" -eq 0 ] || say ""
+	# diff -rq prints "Files A and B differ" and "Only in DIR: NAME"
+	OLD_ETC="${OLD_DIR%/}/etc" NEW_ETC="${NEW_DIR%/}/etc"   # "/" + "/etc" would give "//etc"
+	LC_ALL=C diff -rq "$OLD_ETC" "$NEW_ETC" 2>/dev/null |
+	LC_ALL=C awk -v o="$OLD_ETC" -v n="$NEW_ETC" '
+		function rel(p, base) { return "/etc" substr(p, length(base) + 1) }
+		/^Files / && / differ$/ {
+			sub(/^Files /, ""); sub(/ and .*/, "")
+			print "M " rel($0, o); next
+		}
+		/^Only in / {
+			sub(/^Only in /, ""); d = $0; sub(/: .*/, "", d)
+			f = $0; sub(/^[^:]*: /, "", f)
+			if (index(d, n) == 1) print "A " rel(d, n) "/" f
+			else print "D " rel(d, o) "/" f
+			next
+		}
+		{ print "? " $0 }' | sed 's|//*|/|g' | LC_ALL=C sort -k2 > "$WORK/etc.diff" || :
+	if [ -s "$WORK/etc.diff" ]; then
+		FOUND=1
+		say "/etc: $OLD_NAME -> $NEW_NAME"
+		say "  $(grep -c '^M' "$WORK/etc.diff" || :) modified, $(grep -c '^A' "$WORK/etc.diff" || :) added, $(grep -c '^D' "$WORK/etc.diff" || :) deleted"
+		[ "$QUIET" -eq 1 ] || sed 's/^/  /' "$WORK/etc.diff"
+	else
+		say "/etc: no differences"
+	fi
+fi
+
+exit "$FOUND"

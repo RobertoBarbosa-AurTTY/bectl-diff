@@ -1,0 +1,146 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026, RobertoBarbosa-AurTTY
+.\"
+.Dd December 7, 2026
+.Dt BECTL-DIFF 8
+.Os
+.Sh NAME
+.Nm bectl-diff
+.Nd show what changed between two ZFS boot environments
+.Sh SYNOPSIS
+.Nm
+.Op Fl ep
+.Op Fl q
+.Ar old-be
+.Op Ar new-be
+.Nm
+.Fl V
+.Sh DESCRIPTION
+The
+.Nm
+utility compares two boot environments and lists the installed packages
+and the files under
+.Pa /etc
+that differ between them.
+When
+.Ar new-be
+is omitted,
+.Ar old-be
+is compared with the running system.
+.Pp
+Boot environment names are the ones shown by
+.Xr bectl 8
+.Cm list .
+.Pp
+.Nm
+never writes to the boot environments it compares.
+Each one, unless it is the running system, is read through a temporary
+snapshot, which is always mounted read-only, and the package database is
+queried from a copy.
+The snapshots, mounts and temporary files are removed when
+.Nm
+exits, including when it is interrupted.
+.Pp
+The options are as follows:
+.Bl -tag -width indent
+.It Fl e
+Compare
+.Pa /etc
+only.
+.It Fl p
+Compare packages only.
+.It Fl q
+Quiet: print nothing and only set the exit status.
+.It Fl V
+Print the version and exit.
+.El
+.Sh OUTPUT
+Packages are listed by name, each preceded by a sign:
+.Bl -tag -width indent -compact
+.It Li +
+installed in
+.Ar new-be
+only
+.It Li -
+installed in
+.Ar old-be
+only
+.It Li ~
+installed in both, with a different version
+.Pq Ar old No -> Ar new
+.El
+.Pp
+Files under
+.Pa /etc
+are listed by path, each preceded by a letter:
+.Bl -tag -width indent -compact
+.It Li M
+modified
+.It Li A
+present in
+.Ar new-be
+only
+.It Li D
+present in
+.Ar old-be
+only
+.El
+.Sh EXIT STATUS
+.Bl -tag -width indent -compact
+.It 0
+No differences were found.
+.It 1
+Differences were found.
+.It 2
+An error occurred.
+.El
+.Sh EXAMPLES
+See what a package installation changed, using the boot environment that
+.Xr pkg-be-plugin 8
+created before it:
+.Bd -literal -offset indent
+# bectl-diff pre-pkg-20261206T101103
+.Ed
+.Pp
+Compare two boot environments, packages only:
+.Bd -literal -offset indent
+# bectl-diff -p before-upgrade default
+.Ed
+.Pp
+List only the configuration files that changed since a boot environment:
+.Bd -literal -offset indent
+# bectl-diff -e pre-pkg-20261206T101103
+.Ed
+.Sh SEE ALSO
+.Xr diff 1 ,
+.Xr bectl 8 ,
+.Xr freebsd-update 8 ,
+.Xr pkg 8 ,
+.Xr zfs 8
+.Sh AUTHORS
+.An RobertoBarbosa-AurTTY
+.Sh CAVEATS
+.Nm
+must be run as root, because it creates and mounts ZFS snapshots.
+.Pp
+Only the boot environment's own dataset is compared.
+Files kept in separate datasets, such as
+.Pa /home
+or
+.Pa /var/log
+in the default layout, are not part of a boot environment and are not
+compared.
+.Pp
+The base system is compared only where it is installed as packages
+.Pq pkgbase .
+On a system updated with
+.Xr freebsd-update 8 ,
+changes to the kernel and base system are not shown, so
+.Dq no differences
+does not mean the two boot environments are identical.
+.Pp
+The
+.Pa /etc
+comparison lists changed files; it does not show their contents.
