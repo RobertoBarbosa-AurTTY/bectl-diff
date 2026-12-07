@@ -1,0 +1,5 @@
+# local tooling, never published
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+*.log
