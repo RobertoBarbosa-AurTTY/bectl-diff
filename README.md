@@ -87,8 +87,8 @@ bectl-diff -i
 ```
 
 The same runs, in a [`bsddialog(1)`](https://man.freebsd.org/cgi/man.cgi?query=bsddialog)
-interface. `bsddialog` is in the base system since FreeBSD 14, so there is
-nothing to install.
+interface. On FreeBSD 15.1, where it was tested, `bsddialog` is in the base
+system, so there is nothing to install.
 
 | | |
 |---|---|
@@ -170,10 +170,16 @@ create and mount ZFS snapshots; `-g` does not.
 - With `freebsd-update`, the base system is compared by its version
   (`freebsd-version -u` and the kernel's), not file by file. On pkgbase
   systems its packages are compared as well.
+- A boot environment without a package database (from before `pkg` was
+  bootstrapped) has its packages reported as not compared.
 - Runs are found by creation time alone: two installs started within
   `-w` minutes of each other count as one run.
 
-Tested on FreeBSD 15.1-RELEASE (amd64, ZFS root) with pkg-be-plugin 1.0.1.
+## Tested on
+
+FreeBSD 15.1-RELEASE (amd64, ZFS root) with pkg-be-plugin 1.0.1, only.
+It has not been tested on FreeBSD 14 or any other release yet; reports are
+welcome.
 
 ## License
 

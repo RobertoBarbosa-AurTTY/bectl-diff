@@ -3,6 +3,24 @@
 All notable changes to this project are listed here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 0.4.1 - 2026-12-07
+
+### Fixed
+- A package database that could not be read was not detected: `pkg`'s
+  failure was lost in a pipe, and the packages were reported as "no
+  differences", or all as added or removed. It is now an error (exit 2).
+- A boot environment without a package database, from before `pkg` was
+  bootstrapped, is reported as not compared instead of having every
+  package listed as removed.
+- Options that had no effect are refused: `-d` with `-p`, and `-p`, `-e`,
+  `-d` or `-q` with `-g` or `-i`.
+
+### Changed
+- The documentation no longer says that `-i` works on FreeBSD 14: it has
+  only been tested on FreeBSD 15.1.
+- The interface screenshots in the README were all retaken with this
+  version, on one run.
+
 ## 0.4.0 - 2026-12-07
 
 ### Added

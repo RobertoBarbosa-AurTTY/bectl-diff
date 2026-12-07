@@ -2,8 +2,10 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# bectl-diff: show what changed between two ZFS boot environments
-# (installed packages and files under /etc), without writing to either.
+# bectl-diff: show what changed between two ZFS boot environments (base
+# system version, installed packages and files under /etc), without writing
+# to either. With -g it groups the boot environments left by one long install,
+# and with -i it browses them and can destroy the ones you select.
 #
 # Boot environments are read through a temporary snapshot mounted read-only,
 # never through "bectl mount", which mounts read-write and lets pkg(8) write
@@ -11,7 +13,7 @@
 
 set -eu
 
-VERSION=0.4.0
+VERSION=0.4.1
 PROG=${0##*/}
 TAG="bectl-diff.$$"          # snapshot name, unique per run
 
@@ -78,6 +80,11 @@ else
 	[ -z "$RUN" ] && [ "$GAP" = 10 ] || die "-w and -n are used with -g"
 fi
 [ "$DO_PKG" -eq 1 ] || [ "$DO_ETC" -eq 1 ] || die "-p and -e together compare nothing"
+if [ "$GROUP" -eq 1 ] || [ "$INTERACT" -eq 1 ]; then
+	[ "$DO_PKG" -eq 1 ] && [ "$DO_ETC" -eq 1 ] && [ "$SHOW_DIFF" -eq 0 ] && [ "$QUIET" -eq 0 ] ||
+		die "-p, -e, -d and -q are used when comparing, not with -g or -i"
+fi
+[ "$SHOW_DIFF" -eq 0 ] || [ "$DO_ETC" -eq 1 ] || die "-d shows changes in /etc, it cannot be used with -p"
 command -v zfs >/dev/null 2>&1 || die "zfs(8) not found"
 
 # ---------- locate the boot environments ----------
@@ -176,7 +183,7 @@ fi
 # default-No confirmation, and never offers the active or next-boot BE.
 if [ "$INTERACT" -eq 1 ]; then
 	command -v bsddialog >/dev/null 2>&1 ||
-		die "-i needs bsddialog(1), in the base system since FreeBSD 14"
+		die "-i needs bsddialog(1)"
 	[ -t 0 ] && [ -t 1 ] || die "-i needs a terminal"
 	TUI=$(mktemp -d "${TMPDIR:-/tmp}/bectl-diff-i.XXXXXX") || die "could not create a temporary directory"
 	trap 'rm -rf "$TUI"; clear' EXIT
@@ -368,23 +375,38 @@ if [ "$DO_PKG" -eq 1 ]; then
 fi
 
 # ---------- packages ----------
-pkg_list() {                 # directory -> "name version" lines, sorted
+# directory label -> $WORK/pkg.<label>, "name version" lines, sorted.
+# Returns 1 if pkg failed and 3 if there is no package database (a boot
+# environment from before pkg was bootstrapped). pkg's own status is checked
+# before sorting: in "pkg | sort" a failure would be lost, and every package
+# would then show up as added or removed.
+pkg_list() {
+	[ -f "${1%/}/var/db/pkg/local.sqlite" ] || return 3
 	if [ "$1" = / ]; then
-		pkg query '%n %v'
+		pkg query '%n %v' > "$WORK/pkg.$2.raw" || return 1
 	else
 		# query a copy of the database: pkg may want to update an older
 		# schema or create journal files, and the snapshot is read-only
-		_db="$WORK/db.${1##*/}"
-		mkdir "$_db"
-		[ -f "$1/var/db/pkg/local.sqlite" ] || return 0
-		cp "$1/var/db/pkg/local.sqlite" "$_db/"
-		pkg -o PKG_DBDIR="$_db" query '%n %v'
-	fi | LC_ALL=C sort
+		mkdir "$WORK/db.$2" || return 1
+		cp "$1/var/db/pkg/local.sqlite" "$WORK/db.$2/" || return 1
+		pkg -o PKG_DBDIR="$WORK/db.$2" query '%n %v' > "$WORK/pkg.$2.raw" || return 1
+	fi
+	LC_ALL=C sort "$WORK/pkg.$2.raw" > "$WORK/pkg.$2"
 }
 
 if [ "$DO_PKG" -eq 1 ]; then
-	pkg_list "$OLD_DIR" > "$WORK/pkg.old" || die "could not read the packages of $OLD_NAME"
-	pkg_list "$NEW_DIR" > "$WORK/pkg.new" || die "could not read the packages of $NEW_NAME"
+	NODB=""
+	_rc=0; pkg_list "$OLD_DIR" old || _rc=$?
+	[ "$_rc" -ne 1 ] || die "could not read the package database of $OLD_NAME"
+	[ "$_rc" -ne 3 ] || NODB=$OLD_NAME
+	_rc=0; pkg_list "$NEW_DIR" new || _rc=$?
+	[ "$_rc" -ne 1 ] || die "could not read the package database of $NEW_NAME"
+	[ "$_rc" -ne 3 ] || NODB="${NODB:+$NODB and }$NEW_NAME"
+fi
+
+if [ "$DO_PKG" -eq 1 ] && [ -n "$NODB" ]; then
+	say "Packages: not compared, no package database in $NODB"
+elif [ "$DO_PKG" -eq 1 ]; then
 	# +  added   -  removed   ~  version changed
 	LC_ALL=C awk '
 		NR == FNR { old[$1] = $2; next }

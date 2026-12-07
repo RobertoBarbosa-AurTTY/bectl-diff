@@ -189,6 +189,13 @@ present in
 .Ar old-be
 only
 .El
+.Pp
+When a boot environment has no package database, as one created before
+.Xr pkg 8
+was bootstrapped, its packages are reported as not compared.
+If the package database cannot be read,
+.Nm
+exits with an error.
 .Sh EXIT STATUS
 .Bl -tag -width indent -compact
 .It 0
