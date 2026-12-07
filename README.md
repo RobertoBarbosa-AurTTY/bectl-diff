@@ -2,15 +2,11 @@
 
 See what changed between two FreeBSD ZFS boot environments, before you roll back to one or destroy it.
 
-```console
-# bectl-diff pre-pkg-20261206T101103
-Packages: pre-pkg-20261206T101103 -> default (running)
-  1 added, 0 removed, 1 changed
-  ~ pkg 2.8.4 -> 2.9.2
-  + tree 2.3.2
+- **Packages** added, removed and upgraded.
+- **`/etc`** files modified, added and deleted, and optionally what changed inside them.
+- **Runs:** the dozens of `pre-pkg-*` boot environments one long install leaves behind, grouped so you can review or remove them together.
 
-/etc: no differences
-```
+It never writes to a boot environment, and it is plain `sh(1)` using only base system tools.
 
 ## Why
 
@@ -19,24 +15,90 @@ Packages: pre-pkg-20261206T101103 -> default (running)
 one before every package transaction, so after a big install you can end up with
 dozens of `pre-pkg-*` entries and no easy way to tell which one is worth keeping.
 
+## Tutorial
+
+The screenshots below are from a FreeBSD 15.1 virtual machine with
+`pkg-be-plugin` enabled, after a few package installs.
+
+### 1. The problem: a list of names
+
+![bectl list showing several pre-pkg boot environments](docs/screenshots/s1-bectl-list.png)
+
+Six `pre-pkg-*` boot environments, one per package transaction. Which install
+made which one, and what is in each?
+
+### 2. Group them into runs
+
+```sh
+bectl-diff -g
+```
+
+![bectl-diff -g grouping the boot environments into three runs](docs/screenshots/s2-group.png)
+
+Boot environments created close together belong to the same run: a run ends
+when no new one is created for 10 minutes (`-w` changes that; the screenshot
+uses `-w 1` because the test installs were only minutes apart). For each run,
+`bectl-diff` shows the command that tells what the whole run changed. The
+first boot environment of a run is the system as it was before the run. The
+prefix comes from `pkg-be-plugin`'s own `be.conf`, so a custom
+`BE_PLUGIN_NAME_PREFIX` works too. This mode does not need root.
+
+### 3. See what a run changed, and list its names
+
+```sh
+bectl-diff pre-pkg-20261207T131600 pre-pkg-20261207T131901
+bectl-diff -g -w 1 -n 1
+```
+
+![bectl-diff showing three added packages, then the names in run 1](docs/screenshots/s3-run.png)
+
+`+` added, `-` removed, `~` version changed. `-n` prints the names of one
+run, one per line, ready for a pipe.
+
+### 4. See what changed in /etc, inside the files too
+
+```sh
+bectl-diff -e -d pre-pkg-20261207T131901
+```
+
+![bectl-diff -e -d showing a unified diff of /etc/shells and hiding /etc/spwd.db](docs/screenshots/s4-etc.png)
+
+`-d` adds a unified diff of each modified file. Files that are not
+world-readable, like `/etc/master.passwd`, `/etc/spwd.db` or private keys,
+are named but never printed, and binary files are named only.
+
+### 5. Clean up a run
+
+`bectl-diff` never destroys anything. To remove a run but keep its first boot
+environment (the system before the run), hand its names to `bectl`:
+
+```sh
+bectl-diff -g -n 1 | tail -n +2 | xargs -n 1 bectl destroy -o
+```
+
 ## Usage
 
-```
-bectl-diff [-ep] [-q] old-be [new-be]
-```
+![bectl-diff -h](docs/screenshots/s5-help.png)
 
-Without `new-be`, `old-be` is compared with the running system.
+```
+bectl-diff [-dep] [-q] old-be [new-be]
+bectl-diff -g [-w minutes] [-n run] [prefix]
+```
 
 | Option | |
 |---|---|
 | `-p` | packages only |
 | `-e` | `/etc` only |
+| `-d` | also show the changes inside modified `/etc` files |
 | `-q` | print nothing, only set the exit status |
+| `-g` | group the boot environments named `prefix-*` into runs |
+| `-w minutes` | with `-g`: time without a new one that ends a run (default 10) |
+| `-n run` | with `-g`: print only the names in that run |
 | `-V` | print the version |
 
-Packages: `+` added, `-` removed, `~` version changed.
-`/etc`: `M` modified, `A` added, `D` deleted.
+Without `new-be`, `old-be` is compared with the running system.
 Exit status: `0` no differences, `1` differences found, `2` error.
+See [`bectl-diff(8)`](bectl-diff.8) for the full manual.
 
 ## Safe by design
 
@@ -47,8 +109,12 @@ Exit status: `0` no differences, `1` differences found, `2` error.
   queries a copy of the package database.
 - **It cleans up after itself.** The snapshots, mounts and temporary files are
   removed on exit, also when it is interrupted or its output is cut short
-  (`bectl-diff ... | head`).
-- **Plain `sh(1)`, base system only:** `zfs`, `mount`, `pkg`, `diff`, `awk`.
+  (`bectl-diff ... | head`). Tested by interrupting it 60 times at different
+  points.
+- **It does not print secrets.** With `-d`, files that are not
+  world-readable are never shown.
+- **It never destroys anything.** Removing boot environments stays with
+  `bectl`.
 
 ## Install
 
@@ -58,8 +124,8 @@ cd bectl-diff
 make install            # /usr/local/sbin/bectl-diff and bectl-diff(8)
 ```
 
-`make uninstall` removes both. It must be run as root, since it creates and
-mounts ZFS snapshots.
+`make uninstall` removes both. Comparing needs root, since it creates and
+mounts ZFS snapshots; `-g` does not.
 
 ## Limitations
 
@@ -68,15 +134,10 @@ mounts ZFS snapshots.
 - The base system is compared only on pkgbase systems, where it is installed as
   packages. With `freebsd-update`, kernel and base changes are not shown, so
   "no differences" does not mean two boot environments are identical.
-- The `/etc` comparison lists files; it does not show their contents yet.
+- Runs are found by creation time alone: two installs started within
+  `-w` minutes of each other count as one run.
 
-Tested on FreeBSD 15.1-RELEASE (amd64, ZFS root).
-
-## Roadmap
-
-- Show the content of changed `/etc` files.
-- Group the `pre-pkg-*` environments left by one long install, to review or
-  remove them together.
+Tested on FreeBSD 15.1-RELEASE (amd64, ZFS root) with pkg-be-plugin 1.0.1.
 
 ## License
 
