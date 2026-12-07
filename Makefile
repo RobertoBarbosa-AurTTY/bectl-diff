@@ -12,5 +12,7 @@ uninstall:
 lint:
 	sh -n bectl-diff
 	mandoc -Tlint -W warning bectl-diff.8
+	if command -v shellcheck >/dev/null; then shellcheck -s sh bectl-diff; \
+	else echo "shellcheck not installed (pkg install hs-ShellCheck), skipped"; fi
 
 .PHONY: install uninstall lint

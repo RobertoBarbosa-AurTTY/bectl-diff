@@ -2,6 +2,7 @@
 
 See what changed between two FreeBSD ZFS boot environments, before you roll back to one or destroy it.
 
+- **Base system** version, userland and kernel, so a `freebsd-update` upgrade shows up too.
 - **Packages** added, removed and upgraded.
 - **`/etc`** files modified, added and deleted, and optionally what changed inside them.
 - **Runs:** the dozens of `pre-pkg-*` boot environments one long install leaves behind, grouped so you can review or remove them together.
@@ -117,7 +118,7 @@ bectl-diff -i [-w minutes] [prefix]
 
 | Option | |
 |---|---|
-| `-p` | packages only |
+| `-p` | base system version and packages only |
 | `-e` | `/etc` only |
 | `-d` | also show the changes inside modified `/etc` files |
 | `-q` | print nothing, only set the exit status |
@@ -126,6 +127,7 @@ bectl-diff -i [-w minutes] [prefix]
 | `-n run` | with `-g`: print only the names in that run |
 | `-i` | interactive: browse the runs, and destroy the boot environments you select |
 | `-V` | print the version |
+| `-h` | print a usage summary |
 
 Without `new-be`, `old-be` is compared with the running system.
 Exit status: `0` no differences, `1` differences found, `2` error.
@@ -142,6 +144,8 @@ See [`bectl-diff(8)`](bectl-diff.8) for the full manual.
   removed on exit, also when it is interrupted or its output is cut short
   (`bectl-diff ... | head`). Tested by interrupting it 60 times at different
   points.
+- **It never runs code from another boot environment.** Versions are read
+  from `/bin/freebsd-version` and the kernel's `what(1)` string, as text.
 - **It does not print secrets.** With `-d`, files that are not
   world-readable are never shown.
 - **It destroys only when you ask, in `-i`:** after a selection and a
@@ -163,9 +167,9 @@ create and mount ZFS snapshots; `-g` does not.
 
 - Only the boot environment's own dataset is compared. `/home`, `/var/log` and
   other separate datasets are not part of a boot environment.
-- The base system is compared only on pkgbase systems, where it is installed as
-  packages. With `freebsd-update`, kernel and base changes are not shown, so
-  "no differences" does not mean two boot environments are identical.
+- With `freebsd-update`, the base system is compared by its version
+  (`freebsd-version -u` and the kernel's), not file by file. On pkgbase
+  systems its packages are compared as well.
 - Runs are found by creation time alone: two installs started within
   `-w` minutes of each other count as one run.
 

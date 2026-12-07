@@ -29,10 +29,9 @@
 .Sh DESCRIPTION
 The
 .Nm
-utility compares two boot environments and lists the installed packages
-and the files under
-.Pa /etc
-that differ between them.
+utility compares two boot environments and lists what differs between
+them: the base system version, the installed packages and the files under
+.Pa /etc .
 When
 .Ar new-be
 is omitted,
@@ -48,6 +47,11 @@ never writes to the boot environments it compares.
 Each one, unless it is the running system, is read through a temporary
 snapshot, which is always mounted read-only, and the package database is
 queried from a copy.
+The base system version is read from
+.Pa /bin/freebsd-version
+and from the kernel's
+.Xr what 1
+string; no program from the other boot environment is ever run.
 The snapshots, mounts and temporary files are removed when
 .Nm
 exits, including when it is interrupted.
@@ -122,7 +126,7 @@ Compare
 .Pa /etc
 only.
 .It Fl p
-Compare packages only.
+Compare the base system version and the packages only.
 .It Fl q
 Quiet: print nothing and only set the exit status.
 .It Fl g
@@ -146,8 +150,15 @@ the time without a new boot environment that ends a run.
 The default is 10.
 .It Fl V
 Print the version and exit.
+.It Fl h
+Print a usage summary and exit.
 .El
 .Sh OUTPUT
+The base system is shown as its userland and kernel versions, each one
+preceded by
+.Li ~
+when it differs.
+.Pp
 Packages are listed by name, each preceded by a sign:
 .Bl -tag -width indent -compact
 .It Li +
@@ -226,6 +237,8 @@ Review the runs and clean them up interactively:
 .Sh SEE ALSO
 .Xr bsddialog 1 ,
 .Xr diff 1 ,
+.Xr freebsd-version 1 ,
+.Xr what 1 ,
 .Xr bectl 8 ,
 .Xr freebsd-update 8 ,
 .Xr pkg 8 ,
@@ -244,13 +257,12 @@ or
 in the default layout, are not part of a boot environment and are not
 compared.
 .Pp
-The base system is compared only where it is installed as packages
-.Pq pkgbase .
 On a system updated with
 .Xr freebsd-update 8 ,
-changes to the kernel and base system are not shown, so
-.Dq no differences
-does not mean the two boot environments are identical.
+the base system is compared by its version only, not file by file.
+Where the base system is installed as packages
+.Pq pkgbase ,
+its packages are compared as well.
 .Pp
 Runs are found by creation time alone.
 Two installs started within
