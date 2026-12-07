@@ -5,8 +5,9 @@ See what changed between two FreeBSD ZFS boot environments, before you roll back
 - **Packages** added, removed and upgraded.
 - **`/etc`** files modified, added and deleted, and optionally what changed inside them.
 - **Runs:** the dozens of `pre-pkg-*` boot environments one long install leaves behind, grouped so you can review or remove them together.
+- **Interactive mode** (`-i`): browse the runs, page what each one changed and destroy the ones you select, in a `bsddialog` interface.
 
-It never writes to a boot environment, and it is plain `sh(1)` using only base system tools.
+Comparing never writes to a boot environment, and it is plain `sh(1)` using only base system tools.
 
 ## Why
 
@@ -67,14 +68,42 @@ bectl-diff -e -d pre-pkg-20261207T131901
 world-readable, like `/etc/master.passwd`, `/etc/spwd.db` or private keys,
 are named but never printed, and binary files are named only.
 
-### 5. Clean up a run
+### 5. Clean up a run from the command line
 
-`bectl-diff` never destroys anything. To remove a run but keep its first boot
-environment (the system before the run), hand its names to `bectl`:
+To remove a run but keep its first boot environment (the system before the
+run), hand its names to `bectl`:
 
 ```sh
 bectl-diff -g -n 1 | tail -n +2 | xargs -n 1 bectl destroy -o
 ```
+
+Or use the interactive mode below.
+
+## Interactive mode
+
+```sh
+bectl-diff -i
+```
+
+The same runs, in a [`bsddialog(1)`](https://man.freebsd.org/cgi/man.cgi?query=bsddialog)
+interface. `bsddialog` is in the base system since FreeBSD 14, so there is
+nothing to install.
+
+| | |
+|---|---|
+| ![The runs](docs/screenshots/tui-1-runs.png) | ![A run](docs/screenshots/tui-2-run.png) |
+| **1. The runs**, with time span, count and size. | **2. A run:** page what it changed, the `/etc` changes, its names, or destroy. |
+| ![What run 4 changed](docs/screenshots/tui-3-changes.png) | ![Destroy checklist](docs/screenshots/tui-4-checklist.png) |
+| **3. What the run changed**, the same output as the command line. | **4. Destroy:** everything selected except the first one, the system before the run. |
+| ![Confirmation](docs/screenshots/tui-5-confirm.png) | ![Result](docs/screenshots/tui-6-result.png) |
+| **5. A second confirmation**, with **Cancel** as the default. | **6. The result** of each `bectl destroy -o`. |
+
+Destroying is the only thing `bectl-diff` does that changes the system, and
+only here:
+
+- The boot environment in use, and the one set for the next boot, are never
+  listed, and each one is checked again right before it is destroyed.
+- Nothing is destroyed without the selection and the second confirmation.
 
 ## Usage
 
@@ -83,6 +112,7 @@ bectl-diff -g -n 1 | tail -n +2 | xargs -n 1 bectl destroy -o
 ```
 bectl-diff [-dep] [-q] old-be [new-be]
 bectl-diff -g [-w minutes] [-n run] [prefix]
+bectl-diff -i [-w minutes] [prefix]
 ```
 
 | Option | |
@@ -94,6 +124,7 @@ bectl-diff -g [-w minutes] [-n run] [prefix]
 | `-g` | group the boot environments named `prefix-*` into runs |
 | `-w minutes` | with `-g`: time without a new one that ends a run (default 10) |
 | `-n run` | with `-g`: print only the names in that run |
+| `-i` | interactive: browse the runs, and destroy the boot environments you select |
 | `-V` | print the version |
 
 Without `new-be`, `old-be` is compared with the running system.
@@ -113,8 +144,9 @@ See [`bectl-diff(8)`](bectl-diff.8) for the full manual.
   points.
 - **It does not print secrets.** With `-d`, files that are not
   world-readable are never shown.
-- **It never destroys anything.** Removing boot environments stays with
-  `bectl`.
+- **It destroys only when you ask, in `-i`:** after a selection and a
+  second confirmation that defaults to Cancel, and never the boot environment
+  in use or the next-boot one.
 
 ## Install
 
@@ -124,8 +156,8 @@ cd bectl-diff
 make install            # /usr/local/sbin/bectl-diff and bectl-diff(8)
 ```
 
-`make uninstall` removes both. Comparing needs root, since it creates and
-mounts ZFS snapshots; `-g` does not.
+`make uninstall` removes both. Comparing and `-i` need root, since they
+create and mount ZFS snapshots; `-g` does not.
 
 ## Limitations
 

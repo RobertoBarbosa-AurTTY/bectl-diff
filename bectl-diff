@@ -11,7 +11,7 @@
 
 set -eu
 
-VERSION=0.2.0
+VERSION=0.3.0
 PROG=${0##*/}
 TAG="bectl-diff.$$"          # snapshot name, unique per run
 
@@ -19,6 +19,7 @@ usage() {
 	cat >&2 <<EOF
 usage: $PROG [-dep] [-q] old-be [new-be]
        $PROG -g [-w minutes] [-n run] [prefix]
+       $PROG -i [-w minutes] [prefix]
 
 Compare two boot environments. Without new-be, compare old-be with the
 running system.
@@ -34,6 +35,8 @@ Group the boot environments that one long install or upgrade left behind
   -g    list the runs and how to see what each one changed
   -w    minutes without a new boot environment that end a run (default 10)
   -n    print only the names in that run, one per line
+  -i    interactive: browse the runs, see what each one changed and
+        destroy the boot environments you select (uses bsddialog)
 
   -V    print the version and exit
 
@@ -45,14 +48,15 @@ EOF
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 
 # ---------- options ----------
-DO_PKG=1 DO_ETC=1 QUIET=0 SHOW_DIFF=0 GROUP=0 GAP=10 RUN=""
-while getopts degn:pqVw:h opt; do
+DO_PKG=1 DO_ETC=1 QUIET=0 SHOW_DIFF=0 GROUP=0 INTERACT=0 GAP=10 RUN=""
+while getopts degin:pqVw:h opt; do
 	case $opt in
 	p) DO_ETC=0 ;;
 	e) DO_PKG=0 ;;
 	d) SHOW_DIFF=1 ;;
 	q) QUIET=1 ;;
 	g) GROUP=1 ;;
+	i) INTERACT=1 ;;
 	w) GAP=$OPTARG ;;
 	n) RUN=$OPTARG ;;
 	V) echo "$PROG $VERSION"; exit 0 ;;
@@ -62,8 +66,10 @@ done
 shift $((OPTIND - 1))
 case $GAP in "" | *[!0-9]*) die "-w needs a number of minutes" ;; esac
 case $RUN in *[!0-9]*) die "-n needs a run number" ;; esac
-if [ "$GROUP" -eq 1 ]; then
+if [ "$GROUP" -eq 1 ] || [ "$INTERACT" -eq 1 ]; then
 	[ $# -le 1 ] || usage
+	[ "$GROUP" -eq 0 ] || [ "$INTERACT" -eq 0 ] || die "-g and -i are separate modes"
+	[ "$INTERACT" -eq 0 ] || [ -z "$RUN" ] || die "-n is used with -g"
 else
 	[ $# -ge 1 ] && [ $# -le 2 ] || usage
 	[ -z "$RUN" ] && [ "$GAP" = 10 ] || die "-w and -n are used with -g"
@@ -83,10 +89,13 @@ plugin_prefix() {            # pkg-be-plugin's BE_PLUGIN_NAME_PREFIX, or its def
 	echo "${_p:-pre-pkg}"
 }
 
-if [ "$GROUP" -eq 1 ]; then
-	PREFIX=${1:-$(plugin_prefix)}
-	PREFIX=${PREFIX%-}
-	GAP_OPT=""; [ "$GAP" = 10 ] || GAP_OPT=" -w $GAP"
+human() {                    # bytes -> 1.5M
+	awk -v b="$1" 'BEGIN { split("B K M G T", s); i = 1
+		while (b >= 1024 && i < 5) { b /= 1024; i++ }
+		printf((i == 1) ? "%d%s\n" : "%.1f%s\n", b, s[i]) }'
+}
+
+find_runs() {                # sets RUNS; with RUN set, the names in that run
 	# one line per run: number first last start end count bytes next-be
 	# (next-be: the first boot environment created after the run, which
 	# holds the system as the run left it; empty if there is none)
@@ -113,13 +122,21 @@ if [ "$GROUP" -eq 1 ]; then
 				print k, nm[first[k]], nm[last[k]], t[first[k]], t[last[k]], cnt[k], sz[k], nx
 			}
 		}') || die "run $RUN not found (see '$PROG -g')"
+}
+
+if [ "$GROUP" -eq 1 ] || [ "$INTERACT" -eq 1 ]; then
+	PREFIX=${1:-$(plugin_prefix)}
+	PREFIX=${PREFIX%-}
+	PREFIX_ARG=${1:+ $PREFIX}    # repeated in the commands we suggest
+	GAP_OPT=""; [ "$GAP" = 10 ] || GAP_OPT=" -w $GAP"
+fi
+
+if [ "$GROUP" -eq 1 ]; then
+	find_runs
 	if [ -n "$RUN" ]; then
 		printf '%s\n' "$RUNS"
 		exit 0
 	fi
-	human() { awk -v b="$1" 'BEGIN { split("B K M G T", s); i = 1
-		while (b >= 1024 && i < 5) { b /= 1024; i++ }
-		printf((i == 1) ? "%d%s\n" : "%.1f%s\n", b, s[i]) }'; }
 	if [ -z "$RUNS" ]; then
 		echo "No boot environments named $PREFIX-*"
 	else
@@ -139,7 +156,7 @@ if [ "$GROUP" -eq 1 ]; then
 			fi
 			echo "  changes  $PROG $first${nx:+ $nx}"
 			# repeat -w and the prefix, or -n would count the runs differently
-			echo "  names    $PROG -g${GAP_OPT} -n $k${1:+ $PREFIX}"
+			echo "  names    $PROG -g${GAP_OPT} -n $k${PREFIX_ARG}"
 		done <<-EOF
 		$RUNS
 		EOF
@@ -148,6 +165,118 @@ if [ "$GROUP" -eq 1 ]; then
 fi
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root (it creates and mounts ZFS snapshots)"
+
+# ---------- -i: interactive mode (bsddialog) ----------
+# It reuses this script for every comparison (sh "$0" ...), so each one
+# gets its own snapshots and cleanup. Destroying is the only thing in
+# bectl-diff that changes the system: it needs a selection and a second,
+# default-No confirmation, and never offers the active or next-boot BE.
+if [ "$INTERACT" -eq 1 ]; then
+	command -v bsddialog >/dev/null 2>&1 ||
+		die "-i needs bsddialog(1), in the base system since FreeBSD 14"
+	[ -t 0 ] && [ -t 1 ] || die "-i needs a terminal"
+	TUI=$(mktemp -d "${TMPDIR:-/tmp}/bectl-diff-i.XXXXXX") || die "could not create a temporary directory"
+	trap 'rm -rf "$TUI"; clear' EXIT
+	trap 'exit 2' INT TERM HUP
+	BT="$PROG $VERSION  -  boot environments in $BE_ROOT"
+
+	# the screen goes to the terminal, the answer (stderr) to the caller
+	dlg() { bsddialog --backtitle "$BT" "$@" 2>&1 </dev/tty >/dev/tty; }
+
+	show() {                 # title args...: run bectl-diff, page its output
+		_t=$1; shift
+		dlg --infobox "Comparing, please wait..." 3 34
+		sh "$0" "$@" > "$TUI/out" 2>&1 || :
+		dlg --title " $_t " --exit-label Back --textbox "$TUI/out" 0 0 || :
+	}
+
+	active_bes() { bectl list -H | awk '$2 != "-" { print $1 }'; }
+
+	destroy_run() {          # run first
+		_run=$1 _first=$2    # "set --" below reuses the positional parameters
+		_names=$(sh "$0" -g${GAP_OPT} -n "$_run"${PREFIX_ARG}) || return 0
+		_active=" $(active_bes | tr '\n' ' ') "
+		set --
+		for _b in $_names; do
+			case $_active in *" $_b "*) continue ;; esac
+			_info=$(bectl list -H | awk -v b="$_b" '$1 == b { print $5, $6, " ", $4 }')
+			if [ "$_b" = "$_first" ]; then
+				set -- "$@" "$_b" "$_info  before the run" off
+			else
+				set -- "$@" "$_b" "$_info" on
+			fi
+		done
+		if [ $# -eq 0 ]; then
+			dlg --title " Destroy " --msgbox "Nothing to destroy in run $_run.
+
+The boot environment in use or set for the next boot is never offered." 0 0
+			return 0
+		fi
+		_sel=$(dlg --title " Destroy: run $_run " --separate-output --ok-label Next \
+			--cancel-label Back --checklist \
+			"Select the boot environments to destroy. The first one, the system before the run, is not selected." \
+			0 0 0 "$@") || return 0
+		[ -n "$_sel" ] || return 0
+		_n=$(printf '%s\n' "$_sel" | wc -l | tr -d ' ')
+		dlg --title " Confirm " --default-no --yes-label Destroy --no-label Cancel --yesno \
+			"Destroy $_n boot environment(s) with 'bectl destroy -o'?
+
+This cannot be undone.
+
+$(printf '%s\n' "$_sel" | head -n 8)$([ "$_n" -le 8 ] || echo "
+...")" 0 0 || return 0
+		for _b in $_sel; do
+			# check again right before: never the active or next-boot BE
+			case " $(active_bes | tr '\n' ' ') " in
+			*" $_b "*) echo "skipped    $_b (active)"; continue ;;
+			esac
+			if _err=$(bectl destroy -o "$_b" 2>&1); then
+				echo "destroyed  $_b"
+			else
+				echo "FAILED     $_b: $_err"
+			fi
+		done > "$TUI/out"
+		dlg --title " Result " --exit-label OK --textbox "$TUI/out" 0 0 || :
+	}
+
+	while :; do
+		RUN=""
+		find_runs
+		if [ -z "$RUNS" ]; then
+			dlg --title " $PROG " --msgbox "No boot environments named $PREFIX-*" 0 0 || :
+			exit 0
+		fi
+		set --
+		while read -r k first last t0 t1 cnt sz nx; do
+			set -- "$@" "$k" "$(date -r "$t0" '+%Y-%m-%d %H:%M') -> $(date -r "$t1" '+%H:%M')  $cnt BE$([ "$cnt" -eq 1 ] || echo s)  $(human "$sz")"
+		done <<-EOF
+		$RUNS
+		EOF
+		k=$(dlg --title " Runs " --ok-label Open --cancel-label Quit --menu \
+			"Boot environments named $PREFIX-*, grouped into runs (a run ends after $GAP min without a new one). The first of each run is the system before it." \
+			0 0 0 "$@") || exit 0
+		# shellcheck disable=SC2046
+		set -- $(printf '%s\n' "$RUNS" | awk -v k="$k" '$1 == k')
+		first=$2 last=$3 nx=${8:-}
+		[ "$nx" != "${ROOT_DS##*/}" ] || nx=""
+		while :; do
+			a=$(dlg --title " Run $k " --ok-label Select --cancel-label Back --menu \
+				"First: $first
+Last:  $last
+Compared with: ${nx:-the running system}" 0 0 0 \
+				changes "What this run changed" \
+				etc     "Changes inside /etc files" \
+				names   "Its boot environments" \
+				destroy "Destroy boot environments..." ) || break
+			case $a in
+			changes) show "Run $k: what it changed" "$first" ${nx:+"$nx"} ;;
+			etc)     show "Run $k: /etc" -e -d "$first" ${nx:+"$nx"} ;;
+			names)   show "Run $k: boot environments" -g${GAP_OPT} -n "$k"${PREFIX_ARG} ;;
+			destroy) destroy_run "$k" "$first"; break ;;
+			esac
+		done
+	done
+fi
 
 be_dataset() {               # name -> dataset, or die
 	case $1 in

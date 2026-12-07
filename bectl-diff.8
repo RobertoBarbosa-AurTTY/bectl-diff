@@ -21,6 +21,10 @@
 .Op Fl n Ar run
 .Op Ar prefix
 .Nm
+.Fl i
+.Op Fl w Ar minutes
+.Op Ar prefix
+.Nm
 .Fl V
 .Sh DESCRIPTION
 The
@@ -81,11 +85,27 @@ is used, or
 the plugin's default.
 This mode only reads ZFS properties and does not need root.
 .Pp
+With
+.Fl i ,
 .Nm
-never destroys a boot environment; see
-.Sx EXAMPLES
-to do it with
-.Xr bectl 8 .
+shows the same runs in an interactive interface built with
+.Xr bsddialog 1 .
+Opening a run offers to page what it changed, the changes inside
+.Pa /etc
+files, its boot environment names, and to destroy some of them.
+The destroy screen lists the run's boot environments with all of them
+selected except the first one, the system before the run; it never lists
+the boot environment in use or the one set for the next boot.
+Destroying needs a second confirmation, whose default answer is No, and
+runs
+.Ql bectl destroy -o
+for each one selected, checking again right before that it is not in use.
+.Pp
+This is the only way
+.Nm
+changes the system: comparing and
+.Fl g
+never destroy anything.
 .Pp
 The options are as follows:
 .Bl -tag -width indent
@@ -107,6 +127,10 @@ Compare packages only.
 Quiet: print nothing and only set the exit status.
 .It Fl g
 Group the boot environments into runs, as described above.
+.It Fl i
+Browse the runs interactively and optionally destroy boot environments, as
+described above.
+Needs a terminal and root.
 .It Fl n Ar run
 With
 .Fl g ,
@@ -115,7 +139,9 @@ print only the names of the boot environments in
 one per line, oldest first.
 .It Fl w Ar minutes
 With
-.Fl g ,
+.Fl g
+or
+.Fl i ,
 the time without a new boot environment that ends a run.
 The default is 10.
 .It Fl V
@@ -192,7 +218,13 @@ before the run:
 .Bd -literal -offset indent
 # bectl-diff -g -n 1 | tail -n +2 | xargs -n 1 bectl destroy -o
 .Ed
+.Pp
+Review the runs and clean them up interactively:
+.Bd -literal -offset indent
+# bectl-diff -i
+.Ed
 .Sh SEE ALSO
+.Xr bsddialog 1 ,
 .Xr diff 1 ,
 .Xr bectl 8 ,
 .Xr freebsd-update 8 ,
