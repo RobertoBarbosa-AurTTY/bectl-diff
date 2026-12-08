@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
 # bectl-diff: show what changed between two ZFS boot environments (base
-# system version, installed packages and files under /etc), without writing
-# to either. With -g it groups the boot environments left by one long install,
+# system version, installed packages and configuration files: /etc,
+# /usr/local/etc and the loader's), without writing to either. With -g it groups the boot environments left by one long install,
 # and with -i it browses them and can destroy the ones you select.
 #
 # Boot environments are read through a temporary snapshot mounted read-only,
@@ -13,7 +13,7 @@
 
 set -eu
 
-VERSION=0.4.1
+VERSION=0.5.0
 PROG=${0##*/}
 TAG="bectl-diff.$$"          # snapshot name, unique per run
 
@@ -29,8 +29,8 @@ Compare two boot environments. Without new-be, compare old-be with the
 running system.
 
   -p    base system version and packages only
-  -e    /etc only
-  -d    also show the changes inside modified /etc files
+  -e    configuration files only (/etc, /usr/local/etc, /boot/loader.conf*)
+  -d    also show the changes inside modified configuration files
   -q    quiet: print nothing, only set the exit status
 
 Group the boot environments that one long install or upgrade left behind
@@ -52,10 +52,10 @@ EOF
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 
 # ---------- options ----------
-DO_PKG=1 DO_ETC=1 QUIET=0 SHOW_DIFF=0 GROUP=0 INTERACT=0 GAP=10 RUN=""
+DO_PKG=1 DO_CONF=1 QUIET=0 SHOW_DIFF=0 GROUP=0 INTERACT=0 GAP=10 RUN=""
 while getopts degin:pqVw:h opt; do
 	case $opt in
-	p) DO_ETC=0 ;;
+	p) DO_CONF=0 ;;
 	e) DO_PKG=0 ;;
 	d) SHOW_DIFF=1 ;;
 	q) QUIET=1 ;;
@@ -79,12 +79,12 @@ else
 	[ $# -ge 1 ] && [ $# -le 2 ] || usage
 	[ -z "$RUN" ] && [ "$GAP" = 10 ] || die "-w and -n are used with -g"
 fi
-[ "$DO_PKG" -eq 1 ] || [ "$DO_ETC" -eq 1 ] || die "-p and -e together compare nothing"
+[ "$DO_PKG" -eq 1 ] || [ "$DO_CONF" -eq 1 ] || die "-p and -e together compare nothing"
 if [ "$GROUP" -eq 1 ] || [ "$INTERACT" -eq 1 ]; then
-	[ "$DO_PKG" -eq 1 ] && [ "$DO_ETC" -eq 1 ] && [ "$SHOW_DIFF" -eq 0 ] && [ "$QUIET" -eq 0 ] ||
+	[ "$DO_PKG" -eq 1 ] && [ "$DO_CONF" -eq 1 ] && [ "$SHOW_DIFF" -eq 0 ] && [ "$QUIET" -eq 0 ] ||
 		die "-p, -e, -d and -q are used when comparing, not with -g or -i"
 fi
-[ "$SHOW_DIFF" -eq 0 ] || [ "$DO_ETC" -eq 1 ] || die "-d shows changes in /etc, it cannot be used with -p"
+[ "$SHOW_DIFF" -eq 0 ] || [ "$DO_CONF" -eq 1 ] || die "-d shows changes in configuration files, it cannot be used with -p"
 command -v zfs >/dev/null 2>&1 || die "zfs(8) not found"
 
 # ---------- locate the boot environments ----------
@@ -275,12 +275,12 @@ $(printf '%s\n' "$_sel" | head -n 8)$([ "$_n" -le 8 ] || echo "
 Last:  $last
 Compared with: ${nx:-the running system}" 0 0 0 \
 				changes "What this run changed" \
-				etc     "Changes inside /etc files" \
+				etc     "Changes inside configuration files" \
 				names   "Its boot environments" \
 				destroy "Destroy boot environments..." ) || break
 			case $a in
 			changes) show "Run $k: what it changed" "$first" ${nx:+"$nx"} ;;
-			etc)     show "Run $k: /etc" -e -d "$first" ${nx:+"$nx"} ;;
+			etc)     show "Run $k: configuration files" -e -d "$first" ${nx:+"$nx"} ;;
 			names)   show "Run $k: boot environments" -g -w "$GAP" -n "$k" "$PREFIX" ;;
 			destroy) destroy_run "$k" "$first"; break ;;
 			esac
@@ -428,13 +428,55 @@ elif [ "$DO_PKG" -eq 1 ]; then
 	fi
 fi
 
-# ---------- /etc ----------
+# ---------- configuration files ----------
 world_readable() {           # files others cannot read may hold secrets (master.passwd, keys)
 	[ $((0$(stat -L -f %Lp "$1") & 4)) -ne 0 ]
 }
 
-show_changes() {             # unified diff of each modified /etc file
-	sed -n 's/^M //p' "$WORK/etc.diff" | while IFS= read -r f; do
+# A path on another file system of the running system (a separate
+# /usr/local dataset, or /boot on a GELI bootpool) is not in the boot
+# environment: its snapshot holds only an empty mount point there, and
+# comparing it would report nothing, or every file as deleted.
+in_be() {                    # path -> true unless it is on another file system
+	[ ! -e "$1" ] || [ "$(stat -f %d "$1")" = "$(stat -f %d /)" ]
+}
+
+# path... -> "M|A|D path" lines, sorted. A directory only on one side is
+# one line, as diff -rq reports it.
+list_changes() {
+	for _p in "$@"; do
+		_o="${OLD_DIR%/}$_p" _n="${NEW_DIR%/}$_p"
+		if [ ! -e "$_o" ] && [ ! -e "$_n" ]; then
+			continue
+		elif [ ! -e "$_o" ]; then
+			echo "A $_p"
+		elif [ ! -e "$_n" ]; then
+			echo "D $_p"
+		elif [ -d "$_o" ] && [ -d "$_n" ]; then
+			# diff -rq prints "Files A and B differ" and "Only in DIR: NAME"
+			LC_ALL=C diff -rq "$_o" "$_n" 2>/dev/null |
+			LC_ALL=C awk -v o="$_o" -v n="$_n" -v p="$_p" '
+				function rel(f, base) { return p substr(f, length(base) + 1) }
+				/^Files / && / differ$/ {
+					sub(/^Files /, ""); sub(/ and .*/, "")
+					print "M " rel($0, o); next
+				}
+				/^Only in / {
+					sub(/^Only in /, ""); d = $0; sub(/: .*/, "", d)
+					f = $0; sub(/^[^:]*: /, "", f)
+					if (index(d, n) == 1) print "A " rel(d, n) "/" f
+					else print "D " rel(d, o) "/" f
+					next
+				}
+				{ print "? " $0 }'
+		elif ! cmp -s "$_o" "$_n"; then
+			echo "M $_p"
+		fi
+	done | sed 's|//*|/|g' | LC_ALL=C sort -k2
+}
+
+show_changes() {             # unified diff of each modified file in $WORK/conf.diff
+	sed -n 's/^M //p' "$WORK/conf.diff" | while IFS= read -r f; do
 		_a="${OLD_DIR%/}$f" _b="${NEW_DIR%/}$f"
 		echo ""
 		if ! world_readable "$_a" || ! world_readable "$_b"; then
@@ -449,34 +491,35 @@ show_changes() {             # unified diff of each modified /etc file
 	done
 }
 
-if [ "$DO_ETC" -eq 1 ]; then
-	[ "$DO_PKG" -eq 0 ] || say ""
-	# diff -rq prints "Files A and B differ" and "Only in DIR: NAME"
-	OLD_ETC="${OLD_DIR%/}/etc" NEW_ETC="${NEW_DIR%/}/etc"   # "/" + "/etc" would give "//etc"
-	LC_ALL=C diff -rq "$OLD_ETC" "$NEW_ETC" 2>/dev/null |
-	LC_ALL=C awk -v o="$OLD_ETC" -v n="$NEW_ETC" '
-		function rel(p, base) { return "/etc" substr(p, length(base) + 1) }
-		/^Files / && / differ$/ {
-			sub(/^Files /, ""); sub(/ and .*/, "")
-			print "M " rel($0, o); next
-		}
-		/^Only in / {
-			sub(/^Only in /, ""); d = $0; sub(/: .*/, "", d)
-			f = $0; sub(/^[^:]*: /, "", f)
-			if (index(d, n) == 1) print "A " rel(d, n) "/" f
-			else print "D " rel(d, o) "/" f
-			next
-		}
-		{ print "? " $0 }' | sed 's|//*|/|g' | LC_ALL=C sort -k2 > "$WORK/etc.diff" || :
-	if [ -s "$WORK/etc.diff" ]; then
+compare_area() {             # label path...: one section of the report
+	_label=$1; shift
+	# a blank line between sections, none before the first one (-e)
+	[ "$DO_PKG" -eq 0 ] && [ -z "$SECTION" ] || say ""
+	SECTION=1
+	for _p in "$@"; do
+		if ! in_be "$_p"; then
+			say "$_label: not compared, $_p is not in the boot environment"
+			return 0
+		fi
+	done
+	list_changes "$@" > "$WORK/conf.diff" || :
+	if [ -s "$WORK/conf.diff" ]; then
 		FOUND=1
-		say "/etc: $OLD_NAME -> $NEW_NAME"
-		say "  $(grep -c '^M' "$WORK/etc.diff" || :) modified, $(grep -c '^A' "$WORK/etc.diff" || :) added, $(grep -c '^D' "$WORK/etc.diff" || :) deleted"
-		[ "$QUIET" -eq 1 ] || sed 's/^/  /' "$WORK/etc.diff"
-		[ "$SHOW_DIFF" -eq 1 ] && [ "$QUIET" -eq 0 ] && show_changes
+		say "$_label: $OLD_NAME -> $NEW_NAME"
+		say "  $(grep -c '^M' "$WORK/conf.diff" || :) modified, $(grep -c '^A' "$WORK/conf.diff" || :) added, $(grep -c '^D' "$WORK/conf.diff" || :) deleted"
+		[ "$QUIET" -eq 1 ] || sed 's/^/  /' "$WORK/conf.diff"
+		[ "$SHOW_DIFF" -eq 0 ] || [ "$QUIET" -eq 1 ] || show_changes
 	else
-		say "/etc: no differences"
+		say "$_label: no differences"
 	fi
+}
+
+SECTION=""
+if [ "$DO_CONF" -eq 1 ]; then
+	compare_area /etc /etc
+	compare_area /usr/local/etc /usr/local/etc
+	compare_area '/boot/loader.conf*' \
+		/boot/loader.conf /boot/loader.conf.local /boot/loader.conf.d
 fi
 
 exit "$FOUND"

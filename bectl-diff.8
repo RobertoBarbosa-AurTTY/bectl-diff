@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026, RobertoBarbosa-AurTTY
 .\"
-.Dd December 7, 2026
+.Dd December 8, 2026
 .Dt BECTL-DIFF 8
 .Os
 .Sh NAME
@@ -30,8 +30,23 @@
 The
 .Nm
 utility compares two boot environments and lists what differs between
-them: the base system version, the installed packages and the files under
-.Pa /etc .
+them: the base system version, the installed packages and the
+configuration files: those under
+.Pa /etc
+and
+.Pa /usr/local/etc ,
+where packages keep theirs, and the loader's,
+.Pa /boot/loader.conf ,
+.Pa /boot/loader.conf.local
+and the files under
+.Pa /boot/loader.conf.d .
+A configuration path that is on another file system of the running system,
+such as a separate
+.Pa /usr/local
+dataset or a
+.Pa /boot
+on a separate boot pool, is not part of the boot environment and is
+reported as not compared.
 When
 .Ar new-be
 is omitted,
@@ -95,8 +110,7 @@ With
 shows the same runs in an interactive interface built with
 .Xr bsddialog 1 .
 Opening a run offers to page what it changed, the changes inside
-.Pa /etc
-files, its boot environment names, and to destroy some of them.
+configuration files, its boot environment names, and to destroy some of them.
 The destroy screen lists the run's boot environments with all of them
 selected except the first one, the system before the run; it never lists
 the boot environment in use or the one set for the next boot.
@@ -114,17 +128,14 @@ never destroy anything.
 The options are as follows:
 .Bl -tag -width indent
 .It Fl d
-Also show the changes inside each modified file under
-.Pa /etc ,
-as a unified diff.
+Also show the changes inside each modified configuration file, as a
+unified diff.
 Files that are not world-readable, such as
 .Pa /etc/master.passwd
 or private keys, are named but their contents are not shown.
 Binary files are named only.
 .It Fl e
-Compare
-.Pa /etc
-only.
+Compare the configuration files only.
 .It Fl p
 Compare the base system version and the packages only.
 .It Fl q
@@ -174,9 +185,8 @@ installed in both, with a different version
 .Pq Ar old No -> Ar new
 .El
 .Pp
-Files under
-.Pa /etc
-are listed by path, each preceded by a letter:
+Configuration files are listed by path, each preceded by a letter.
+A directory present on one side only is listed once, by its own path:
 .Bl -tag -width indent -compact
 .It Li M
 modified
@@ -218,9 +228,8 @@ Compare two boot environments, packages only:
 # bectl-diff -p before-upgrade default
 .Ed
 .Pp
-Show what changed under
-.Pa /etc
-since a boot environment, with the changes inside each file:
+Show what changed in the configuration files since a boot environment,
+with the changes inside each file:
 .Bd -literal -offset indent
 # bectl-diff -e -d pre-pkg-20261206T101103
 .Ed

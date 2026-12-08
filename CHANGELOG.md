@@ -3,6 +3,21 @@
 All notable changes to this project are listed here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 0.5.0 - 2026-12-08
+
+### Added
+- `/usr/local/etc` is compared, where packages keep their configuration, so
+  a package upgrade that changes a config file shows up. So are the loader's
+  settings: `/boot/loader.conf`, `/boot/loader.conf.local` and the files
+  under `/boot/loader.conf.d`.
+- A configuration path on another file system of the running system, such
+  as a separate `/usr/local` dataset or `/boot` on a GELI boot pool, is
+  reported as not compared, instead of as unchanged or all deleted.
+
+### Changed
+- `-e` compares all the configuration files above, not only `/etc`, and `-d`
+  shows the changes inside any of them.
+
 ## 0.4.1 - 2026-12-07
 
 ### Fixed

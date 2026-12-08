@@ -4,7 +4,7 @@ See what changed between two FreeBSD ZFS boot environments, before you roll back
 
 - **Base system** version, userland and kernel, so a `freebsd-update` upgrade shows up too.
 - **Packages** added, removed and upgraded.
-- **`/etc`** files modified, added and deleted, and optionally what changed inside them.
+- **Configuration files** in `/etc`, `/usr/local/etc` (where packages keep theirs) and `/boot/loader.conf*`: modified, added and deleted, and optionally what changed inside them.
 - **Runs:** the dozens of `pre-pkg-*` boot environments one long install leaves behind, grouped so you can review or remove them together.
 - **Interactive mode** (`-i`): browse the runs, page what each one changed and destroy the ones you select, in a `bsddialog` interface.
 
@@ -57,7 +57,7 @@ bectl-diff -g -w 1 -n 1
 `+` added, `-` removed, `~` version changed. `-n` prints the names of one
 run, one per line, ready for a pipe.
 
-### 4. See what changed in /etc, inside the files too
+### 4. See what changed in the configuration files, inside them too
 
 ```sh
 bectl-diff -e -d pre-pkg-20261207T131901
@@ -93,7 +93,7 @@ system, so there is nothing to install.
 | | |
 |---|---|
 | ![The runs](docs/screenshots/tui-1-runs.png) | ![A run](docs/screenshots/tui-2-run.png) |
-| **1. The runs**, with time span, count and size. | **2. A run:** page what it changed, the `/etc` changes, its names, or destroy. |
+| **1. The runs**, with time span, count and size. | **2. A run:** page what it changed, the configuration file changes, its names, or destroy. |
 | ![What run 4 changed](docs/screenshots/tui-3-changes.png) | ![Destroy checklist](docs/screenshots/tui-4-checklist.png) |
 | **3. What the run changed**, the same output as the command line. | **4. Destroy:** everything selected except the first one, the system before the run. |
 | ![Confirmation](docs/screenshots/tui-5-confirm.png) | ![Result](docs/screenshots/tui-6-result.png) |
@@ -119,8 +119,8 @@ bectl-diff -i [-w minutes] [prefix]
 | Option | |
 |---|---|
 | `-p` | base system version and packages only |
-| `-e` | `/etc` only |
-| `-d` | also show the changes inside modified `/etc` files |
+| `-e` | configuration files only (`/etc`, `/usr/local/etc`, `/boot/loader.conf*`) |
+| `-d` | also show the changes inside modified configuration files |
 | `-q` | print nothing, only set the exit status |
 | `-g` | group the boot environments named `prefix-*` into runs |
 | `-w minutes` | with `-g`: time without a new one that ends a run (default 10) |
